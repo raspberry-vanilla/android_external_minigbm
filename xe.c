@@ -15,6 +15,11 @@
 #include <unistd.h>
 #include <xf86drm.h>
 
+#ifdef __ANDROID__
+#include <android/binder_ibinder.h>
+#include <cutils/android_filesystem_config.h>
+#endif
+
 #include "drv_helpers.h"
 #include "drv_priv.h"
 
@@ -187,11 +192,13 @@ static int xe_add_combinations(struct driver *drv)
 	/*
 	 * R8 format is used for Android's HAL_PIXEL_FORMAT_BLOB and is used for JPEG snapshots
 	 * from camera and input/output from hardware decoder/encoder.
+	 * BO_USE_RENDERING is required for camera BLOB buffers that are also requested with
+	 * GPU_RENDER_TARGET usage (e.g. CtsVirtualDevicesCameraCtsTestCases).
 	 */
 	drv_modify_combination(drv, DRM_FORMAT_R8, &metadata_linear,
 			       BO_USE_CAMERA_READ | BO_USE_CAMERA_WRITE | BO_USE_HW_VIDEO_DECODER |
 				   BO_USE_HW_VIDEO_ENCODER | BO_USE_GPU_DATA_BUFFER |
-				   BO_USE_SENSOR_DIRECT_DATA);
+				   BO_USE_SENSOR_DIRECT_DATA | BO_USE_RENDERING);
 
 	/* Android AIDL gralloc allows use of AHB-backed external memory for storage images. */
 	for (unsigned i = 0; i < ARRAY_SIZE(image_storage_formats); i++) {
@@ -816,6 +823,19 @@ static int xe_bo_flush(struct bo *bo, struct mapping *mapping)
 	return 0;
 }
 
+#ifdef __ANDROID__
+static bool xe_is_protected_usage_permitted(struct driver *drv, uint64_t use_flags)
+{
+	if ((use_flags & BO_USE_PROTECTED) &&
+	    ((use_flags & BO_USE_RENDERING) ||
+	     (use_flags & BO_USE_GPU_DATA_BUFFER))) {
+		uid_t uid = AIBinder_getCallingUid();
+		return uid == AID_SYSTEM;
+	}
+	return true;
+}
+#endif
+
 const struct backend backend_xe = {
 	.name = "xe",
 	.init = xe_init,
@@ -830,6 +850,9 @@ const struct backend backend_xe = {
 	.bo_export = drv_prime_bo_export,
 	.bo_flush = xe_bo_flush,
 	.resolve_format_and_use_flags = drv_resolve_format_and_use_flags_helper,
+#ifdef __ANDROID__
+	.is_protected_usage_permitted = xe_is_protected_usage_permitted,
+#endif
 };
 
 #endif

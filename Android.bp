@@ -141,6 +141,7 @@ cc_defaults {
     vendor: true,
 
     shared_libs: [
+        "libbinder_ndk",
         "libcutils",
         "libdmabufheap",
         "libdrm",
@@ -193,6 +194,7 @@ cc_library {
         },
         android: {
             shared_libs: [
+                "libbinder_ndk",
                 "libcutils",
                 "liblog",
             ],
