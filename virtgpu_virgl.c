@@ -555,7 +555,7 @@ static int virgl_3d_bo_create(struct bo *bo, uint32_t width, uint32_t height, ui
 	res_create.last_level = 0;
 	res_create.nr_samples = 0;
 
-	res_create.size = ALIGN(bo->meta.total_size, PAGE_SIZE); // PAGE_SIZE = 0x1000
+	res_create.size = ALIGN(bo->meta.total_size, getpagesize());
 	ret = drmIoctl(bo->drv->fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &res_create);
 	if (ret) {
 		drv_loge("DRM_IOCTL_VIRTGPU_RESOURCE_CREATE failed with %s\n", strerror(errno));
@@ -928,7 +928,7 @@ static int virgl_blob_get_host_format(struct driver *drv, struct bo_metadata *me
 	}
 	pthread_mutex_unlock(&priv->host_blob_format_lock);
 
-	meta->total_size = ALIGN(meta->total_size, PAGE_SIZE);
+	meta->total_size = ALIGN(meta->total_size, getpagesize());
 	meta->tiling = blob_flags_from_use_flags(meta->use_flags);
 
 	return 0;
@@ -1389,6 +1389,7 @@ const struct backend virtgpu_virgl = { .name = "virtgpu_virgl",
 				       .bo_create_with_modifiers = virgl_bo_create_with_modifiers,
 				       .bo_destroy = virgl_bo_destroy,
 				       .bo_import = drv_prime_bo_import,
+				       .bo_export = drv_prime_bo_export,
 				       .bo_map = virgl_bo_map,
 				       .bo_unmap = drv_bo_munmap,
 				       .bo_invalidate = virgl_bo_invalidate,

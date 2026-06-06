@@ -90,7 +90,7 @@ ndk::ScopedAStatus Allocator::allocate(const std::vector<uint8_t>& encodedDescri
 }
 
 ndk::ScopedAStatus Allocator::allocate2(const BufferDescriptorInfo& descriptor, int32_t count,
-                            allocator::AllocationResult* outResult) {
+                                        allocator::AllocationResult* outResult) {
     if (!mDriver) {
         ALOGE("Failed to allocate. Driver is uninitialized.\n");
         return ToBinderStatus(AllocationError::NO_RESOURCES);
@@ -200,6 +200,17 @@ ndk::ScopedAStatus Allocator::isSupported(const BufferDescriptorInfo& descriptor
 ndk::ScopedAStatus Allocator::getIMapperLibrarySuffix(std::string* outResult) {
     *outResult = "minigbm";
     return ndk::ScopedAStatus::ok();
+}
+
+ndk::ScopedAStatus Allocator::isMultiViewSupported(const std::vector<BufferDescriptorInfo>& descriptor,
+                                                   int32_t baseViewIndex, bool* outResult) {
+    *outResult = false;
+    return ndk::ScopedAStatus::ok();
+}
+
+ndk::ScopedAStatus Allocator::allocateMultiView(const std::vector<BufferDescriptorInfo>& descriptor,
+                                                int32_t baseViewIndex, allocator::AllocationResult* outResult) {
+    return ToBinderStatus(AllocationError::UNSUPPORTED);
 }
 
 ::ndk::SpAIBinder Allocator::createBinder() {

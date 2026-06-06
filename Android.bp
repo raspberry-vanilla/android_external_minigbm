@@ -38,6 +38,7 @@ filegroup {
     srcs: [
         "amdgpu.c",
         "backend_mock.c",
+        "dma_heap.c",
         "drv.c",
         "drv_array_helpers.c",
         "drv_helpers.c",
@@ -140,6 +141,7 @@ cc_defaults {
     vendor: true,
 
     shared_libs: [
+        "libbinder_ndk",
         "libcutils",
         "libdmabufheap",
         "libdrm",
@@ -173,7 +175,7 @@ cc_library {
     name: "libgbm",
     defaults: ["minigbm_defaults"],
     host_supported: true,
-    min_sdk_version: "34",
+    min_sdk_version: "apex_inherit",
 
     srcs: [
         ":minigbm_core_files",
@@ -192,6 +194,7 @@ cc_library {
         },
         android: {
             shared_libs: [
+                "libbinder_ndk",
                 "libcutils",
                 "liblog",
             ],
@@ -227,13 +230,14 @@ rust_bindgen {
     host_supported: true,
     vendor_available: true,
     product_available: true,
+    min_sdk_version: "34",
     apex_available: [
         "//apex_available:anyapex",
         "//apex_available:platform",
     ],
     visibility: [
         "//external/rust/android-crates-io/crates/gbm",
-        "//system/cros-codecs",
+        "//system/desktop/cros-codecs",
     ],
 }
 

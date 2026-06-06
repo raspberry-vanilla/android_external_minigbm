@@ -15,6 +15,11 @@
 #include <unistd.h>
 #include <xf86drm.h>
 
+#ifdef __ANDROID__
+#include <android/binder_ibinder.h>
+#include <cutils/android_filesystem_config.h>
+#endif
+
 #include "drv_helpers.h"
 #include "drv_priv.h"
 
@@ -130,12 +135,12 @@ static int xe_add_combinations(struct driver *drv)
 {
 	struct xe_device *xe = drv->priv;
 
-	const uint64_t scanout_and_render = BO_USE_RENDER_MASK | BO_USE_SCANOUT;
-	const uint64_t render = BO_USE_RENDER_MASK;
-	const uint64_t texture_only = BO_USE_TEXTURE_MASK;
 	// HW protected buffers also need to be scanned out.
 	const uint64_t hw_protected =
 	    xe->has_hw_protection ? (BO_USE_PROTECTED | BO_USE_SCANOUT) : 0;
+	const uint64_t scanout_and_render = BO_USE_RENDER_MASK | BO_USE_SCANOUT | hw_protected;
+	const uint64_t render = BO_USE_RENDER_MASK;
+	const uint64_t texture_only = BO_USE_TEXTURE_MASK;
 
 	const uint64_t linear_mask = BO_USE_RENDERSCRIPT | BO_USE_LINEAR | BO_USE_SW_READ_OFTEN |
 				     BO_USE_SW_WRITE_OFTEN | BO_USE_SW_READ_RARELY |
@@ -173,17 +178,27 @@ static int xe_add_combinations(struct driver *drv)
 	drv_modify_combination(drv, DRM_FORMAT_YVU420_ANDROID, &metadata_linear,
 			       BO_USE_CAMERA_WRITE);
 
+	/* Rendering on non HW renderable external formats is supported on formats that
+	 * can be resolved by VK_ANDROID_external_format_resolve.
+	 * Currently: NV12, P010, linear YV12
+	 */
+	for (unsigned i = 0; i < ARRAY_SIZE(external_resolve_formats); i++) {
+		drv_modify_combination(drv, external_resolve_formats[i], &metadata_linear, render);
+	}
+
 	/* Android CTS tests require this. */
 	drv_add_combination(drv, DRM_FORMAT_BGR888, &metadata_linear, BO_USE_SW_MASK);
 
 	/*
 	 * R8 format is used for Android's HAL_PIXEL_FORMAT_BLOB and is used for JPEG snapshots
 	 * from camera and input/output from hardware decoder/encoder.
+	 * BO_USE_RENDERING is required for camera BLOB buffers that are also requested with
+	 * GPU_RENDER_TARGET usage (e.g. CtsVirtualDevicesCameraCtsTestCases).
 	 */
 	drv_modify_combination(drv, DRM_FORMAT_R8, &metadata_linear,
 			       BO_USE_CAMERA_READ | BO_USE_CAMERA_WRITE | BO_USE_HW_VIDEO_DECODER |
 				   BO_USE_HW_VIDEO_ENCODER | BO_USE_GPU_DATA_BUFFER |
-				   BO_USE_SENSOR_DIRECT_DATA);
+				   BO_USE_SENSOR_DIRECT_DATA | BO_USE_RENDERING);
 
 	/* Android AIDL gralloc allows use of AHB-backed external memory for storage images. */
 	for (unsigned i = 0; i < ARRAY_SIZE(image_storage_formats); i++) {
@@ -202,10 +217,12 @@ static int xe_add_combinations(struct driver *drv)
 	drv_add_combinations(drv, scanout_render_formats, ARRAY_SIZE(scanout_render_formats),
 			     &metadata_x_tiled, scanout_and_render_not_linear);
 
-	const uint64_t nv12_usage =
-	    BO_USE_TEXTURE | BO_USE_HW_VIDEO_DECODER | BO_USE_SCANOUT | hw_protected;
-	const uint64_t p010_usage = BO_USE_TEXTURE | BO_USE_HW_VIDEO_DECODER | hw_protected |
-				    (xe->graphics_version >= 11 ? BO_USE_SCANOUT : 0);
+	/* Rendering can be supported via VK_ANDROID_external_format_resolve */
+	const uint64_t nv12_usage = BO_USE_TEXTURE | BO_USE_HW_VIDEO_DECODER | BO_USE_SCANOUT |
+				    hw_protected | render_not_linear;
+	const uint64_t p010_usage =
+	    BO_USE_TEXTURE | BO_USE_HW_VIDEO_DECODER | hw_protected | BO_USE_HW_VIDEO_ENCODER |
+	    (xe->graphics_version >= 11 ? BO_USE_SCANOUT : 0) | render_not_linear;
 
 	if (xe->is_mtl_or_newer) {
 		struct format_metadata metadata_4_tiled = { .tiling = XE_TILING_4,
@@ -302,6 +319,27 @@ static int xe_align_dimensions(struct bo *bo, uint32_t format, uint32_t tiling, 
 	return 0;
 }
 
+static void xe_query_pxp_support(struct driver *drv, struct xe_device *xe)
+{
+	struct drm_xe_query_pxp_status pxp_status = {0};
+	struct drm_xe_device_query query = {
+		.extensions = 0,
+		.query = DRM_XE_DEVICE_QUERY_PXP_STATUS,
+		.size = sizeof(struct drm_xe_query_pxp_status),
+		.data = (uintptr_t)&pxp_status,
+	};
+
+	/* Ignore the transient status, the query will return an error if PXP
+	 * is not supported or disabled due to a fatal error during init.
+	 */
+	if (drmIoctl(drv->fd, DRM_IOCTL_XE_DEVICE_QUERY, &query) == 0) {
+		if (pxp_status.supported_session_types & 1u << DRM_XE_PXP_TYPE_HWDRM)
+			xe->has_hw_protection = 1;
+	} else {
+		drv_logi("Xe PXP not supported or disabled.");
+	}
+}
+
 static bool xe_query_config(struct driver *drv, struct xe_device *xe)
 {
 	struct drm_xe_device_query query = {
@@ -382,15 +420,14 @@ static int xe_init(struct driver *drv)
 
 	xe_query_config(drv, xe);
 
+	xe_query_pxp_support(drv, xe);
+
 	/* must call before xe->graphics_version is used anywhere else */
 	xe_info_from_device_id(xe);
 
 	xe_get_modifier_order(xe);
 
-	/* Xe still don't have support for protected content */
-	if (xe->graphics_version >= 12)
-		xe->has_hw_protection = 0;
-	else if (xe->graphics_version < 12) {
+	if (xe->graphics_version < 12) {
 		drv_loge("Xe driver is not supported on your platform: 0x%x\n", xe->device_id);
 		return -errno;
 	}
@@ -399,6 +436,39 @@ static int xe_init(struct driver *drv)
 
 	return xe_add_combinations(drv);
 	return 0;
+}
+
+static uint32_t xe_gem_create(struct bo *bo, int drv_fd, uint64_t size, uint32_t placement,
+			      uint32_t flags, uint16_t cpu_caching)
+{
+	struct xe_device *xe = bo->drv->priv;
+	struct drm_xe_ext_set_property create_ext = {
+		.base.name = DRM_XE_GEM_CREATE_EXTENSION_SET_PROPERTY,
+		.property = DRM_XE_GEM_CREATE_SET_PROPERTY_PXP_TYPE,
+		.value = DRM_XE_PXP_TYPE_HWDRM,
+	};
+	struct drm_xe_gem_create gem_create = {
+		.vm_id = 0, /*If .vm_id == 0, it is exportable via PRIME fd */
+		.size = size,
+		.placement = placement,
+		.flags = flags,
+		.cpu_caching = cpu_caching,
+	};
+
+	if (xe->has_hw_protection && (bo->meta.use_flags & BO_USE_PROTECTED)) {
+		gem_create.extensions = (uintptr_t)&create_ext;
+	}
+
+	int ret = drmIoctl(drv_fd, DRM_IOCTL_XE_GEM_CREATE, &gem_create);
+	if (ret) {
+		drv_loge("Xe IOCTL DRM_IOCTL_XE_GEM_CREATE, BO creation failed, aborting: %d\n ",
+			 -errno);
+		return -errno;
+	}
+
+	bo->handle.u32 = gem_create.handle;
+
+	return ret;
 }
 
 /*
@@ -487,8 +557,11 @@ static int xe_bo_compute_metadata(struct bo *bo, uint32_t width, uint32_t height
 			return -EINVAL;
 
 		if ((xe->is_mtl_or_newer) &&
-		    (use_flags == (BO_USE_SCANOUT | BO_USE_TEXTURE | BO_USE_HW_VIDEO_DECODER))) {
-			modifier = I915_FORMAT_MOD_4_TILED;
+		    ((use_flags == (BO_USE_SCANOUT | BO_USE_TEXTURE | BO_USE_HW_VIDEO_DECODER)) ||
+		     (use_flags == (BO_USE_RENDERING | BO_USE_TEXTURE | BO_USE_SCANOUT)) ||
+		     (use_flags == (BO_USE_TEXTURE | BO_USE_RENDERING)))) {
+			modifier = (xe->graphics_version >= 20) ? I915_FORMAT_MOD_4_TILED_LNL_CCS
+								: I915_FORMAT_MOD_4_TILED;
 		} else {
 			modifier = combo->metadata.modifier;
 		}
@@ -546,6 +619,7 @@ static int xe_bo_compute_metadata(struct bo *bo, uint32_t width, uint32_t height
 		bo->meta.tiling = XE_TILING_Y;
 		break;
 	case I915_FORMAT_MOD_4_TILED:
+	case I915_FORMAT_MOD_4_TILED_LNL_CCS:
 		bo->meta.tiling = XE_TILING_4;
 		break;
 	}
@@ -648,34 +722,29 @@ static int xe_bo_compute_metadata(struct bo *bo, uint32_t width, uint32_t height
 
 static int xe_bo_create_from_metadata(struct bo *bo)
 {
-	int ret;
-
+	int drv_fd = bo->drv->fd;
 	uint32_t flags = 0;
 	uint32_t cpu_caching;
+	size_t bo_size = bo->meta.total_size;
+	uint32_t gem_placement = 0;
+
+	/* All compressed BOs must be WC cached as per spec */
 	if (bo->meta.use_flags & BO_USE_SCANOUT) {
 		flags |= DRM_XE_GEM_CREATE_FLAG_SCANOUT;
+		cpu_caching = DRM_XE_GEM_CPU_CACHING_WC;
+	} else if (bo->meta.format_modifier == I915_FORMAT_MOD_4_TILED_LNL_CCS) {
 		cpu_caching = DRM_XE_GEM_CPU_CACHING_WC;
 	} else {
 		cpu_caching = DRM_XE_GEM_CPU_CACHING_WB;
 	}
 
-	struct drm_xe_gem_create gem_create = {
-		.vm_id = 0, /* ensure exportable to PRIME fd */
-		.size = bo->meta.total_size,
-		.flags = flags,
-		.cpu_caching = cpu_caching,
-	};
-
 	/* FIXME: let's assume iGPU with SYSMEM is only supported */
-	gem_create.placement |= BITFIELD_BIT(DRM_XE_MEM_REGION_CLASS_SYSMEM);
+	gem_placement |= BITFIELD_BIT(DRM_XE_MEM_REGION_CLASS_SYSMEM);
 
-	ret = drmIoctl(bo->drv->fd, DRM_IOCTL_XE_GEM_CREATE, &gem_create);
-	if (ret)
-		return -errno;
+	/* Create and allocate BO in GPU memory */
+	int ret = xe_gem_create(bo, drv_fd, bo_size, gem_placement, flags, cpu_caching);
 
-	bo->handle.u32 = gem_create.handle;
-
-	return 0;
+	return ret;
 }
 
 static void xe_close(struct driver *drv)
@@ -715,7 +784,8 @@ static void *xe_bo_map(struct bo *bo, struct vma *vma, uint32_t map_flags)
 	}
 
 	if (addr == MAP_FAILED) {
-		drv_loge("xe GEM mmap failed\n");
+		drv_loge("Xe GEM mmap failed with error(%d)\n", errno);
+
 		return addr;
 	}
 
@@ -753,6 +823,19 @@ static int xe_bo_flush(struct bo *bo, struct mapping *mapping)
 	return 0;
 }
 
+#ifdef __ANDROID__
+static bool xe_is_protected_usage_permitted(struct driver *drv, uint64_t use_flags)
+{
+	if ((use_flags & BO_USE_PROTECTED) &&
+	    ((use_flags & BO_USE_RENDERING) ||
+	     (use_flags & BO_USE_GPU_DATA_BUFFER))) {
+		uid_t uid = AIBinder_getCallingUid();
+		return uid == AID_SYSTEM;
+	}
+	return true;
+}
+#endif
+
 const struct backend backend_xe = {
 	.name = "xe",
 	.init = xe_init,
@@ -764,8 +847,12 @@ const struct backend backend_xe = {
 	.bo_unmap = drv_bo_munmap,
 	.num_planes_from_modifier = xe_num_planes_from_modifier,
 	.bo_import = xe_bo_import,
+	.bo_export = drv_prime_bo_export,
 	.bo_flush = xe_bo_flush,
 	.resolve_format_and_use_flags = drv_resolve_format_and_use_flags_helper,
+#ifdef __ANDROID__
+	.is_protected_usage_permitted = xe_is_protected_usage_permitted,
+#endif
 };
 
 #endif

@@ -40,7 +40,6 @@ cc_library_shared {
         ":minigbm_gralloc4_mapper_files",
         "Mapper.cpp",
     ],
-    cpp_std: "c++20",
 }
 
 prebuilt_etc {

@@ -10,6 +10,7 @@
 #include <cutils/properties.h>
 #include <fcntl.h>
 #include <hardware/gralloc.h>
+#include <linux/dma-buf.h>
 #include <sys/mman.h>
 #include <syscall.h>
 #include <xf86drm.h>
@@ -109,7 +110,7 @@ static struct driver *init_try_node(int idx, char const *str)
 	if (fd < 0)
 		return NULL;
 
-	drv = drv_create(fd);
+	drv = drv_create(fd, NULL);
 	if (!drv)
 		close(fd);
 
@@ -163,7 +164,8 @@ static bool is_running_with_software_rendering()
 	const char *vulkan_driver = drv_get_os_option("ro.hardware.vulkan");
 	if (!vulkan_driver)
 		vulkan_driver = drv_get_os_option("ro.board.platform");
-	return (vulkan_driver != nullptr && strstr(vulkan_driver, "pastel") != nullptr);
+	return (vulkan_driver != nullptr && (strstr(vulkan_driver, "lvp") != nullptr ||
+					     strstr(vulkan_driver, "pastel") != nullptr));
 }
 
 cros_gralloc_driver::cros_gralloc_driver()
@@ -215,6 +217,9 @@ bool cros_gralloc_driver::get_resolved_format_and_use_flags(
 		combo = drv_get_combination(drv_.get(), resolved_format, resolved_use_flags);
 	}
 	if (!combo)
+		return false;
+
+	if (!drv_is_protected_usage_permitted(drv_.get(), resolved_use_flags))
 		return false;
 
 	*out_format = resolved_format;
@@ -303,6 +308,14 @@ int32_t cros_gralloc_driver::allocate(const struct cros_gralloc_buffer_descripto
 		if (ret < 0)
 			goto destroy_hnd;
 
+		if (plane == 0) {
+			std::string truncated_name =
+				descriptor->name.substr(0, DMA_BUF_NAME_LEN - 1);
+			// Setting the name is just for debugging convenience, so
+			// don't bother checking the return code.
+			ioctl(ret, DMA_BUF_SET_NAME, truncated_name.c_str());
+		}
+
 		hnd->fds[plane] = ret;
 		hnd->strides[plane] = drv_bo_get_plane_stride(bo, plane);
 		hnd->offsets[plane] = drv_bo_get_plane_offset(bo, plane);
@@ -310,11 +323,9 @@ int32_t cros_gralloc_driver::allocate(const struct cros_gralloc_buffer_descripto
 	}
 
 	hnd->reserved_region_size = 0;
-	if (descriptor->enable_metadata_fd)
+	if (descriptor->enable_metadata_fd) {
 		hnd->reserved_region_size =
 		    sizeof(struct cros_gralloc_buffer_metadata) + descriptor->client_metadata_size;
-
-	if (hnd->reserved_region_size > 0) {
 		ret = create_reserved_region(descriptor->name, hnd->reserved_region_size);
 		if (ret < 0)
 			goto destroy_hnd;
@@ -344,10 +355,12 @@ int32_t cros_gralloc_driver::allocate(const struct cros_gralloc_buffer_descripto
 		goto destroy_hnd;
 	}
 
-	ret = buffer->initialize_metadata(descriptor);
-	if (ret) {
-		ALOGE("Failed to allocate: failed to initialize cros_gralloc_buffer metadata.");
-		goto destroy_hnd;
+	if (descriptor->enable_metadata_fd) {
+		ret = buffer->initialize_metadata(descriptor);
+		if (ret) {
+			ALOGE("Failed to allocate: failed to initialize cros_gralloc_buffer metadata.");
+			goto destroy_hnd;
+		}
 	}
 
 	{
@@ -368,7 +381,10 @@ destroy_hnd:
 	native_handle_close(hnd);
 	native_handle_delete(hnd);
 
-	drv_bo_destroy(bo);
+	// cros_gralloc_buffer takes the bo ownership when cros_gralloc_buffer::create succeeds
+	if (!buffer)
+		drv_bo_destroy(bo);
+
 	return ret;
 }
 
