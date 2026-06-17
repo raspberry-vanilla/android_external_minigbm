@@ -8,13 +8,13 @@ third_party {
   license_type: NOTICE
   last_upgrade_date {
     year: 2026
-    month: 5
-    day: 28
+    month: 6
+    day: 17
   }
   homepage: "https://www.chromium.org/"
   identifier {
     type: "Git"
     value: "https://chromium.googlesource.com/chromiumos/platform/minigbm/"
-    version: "9d21b5cb5896c0cde186b54d430131f9f537104c"
+    version: "0c4f081b12d6e92d66dabc0b0f8da11206778848"
   }
 }
