@@ -15,6 +15,6 @@ third_party {
   identifier {
     type: "Git"
     value: "https://chromium.googlesource.com/chromiumos/platform/minigbm/"
-    version: "0c4f081b12d6e92d66dabc0b0f8da11206778848"
+    version: "2dc960236b52e7f5aa7194eedd1677bca4b4012c"
   }
 }
