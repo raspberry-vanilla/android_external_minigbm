@@ -106,6 +106,7 @@ cc_defaults {
         "msm": msm_cflags,
         "mt8186": mediatek_cflags + ["-DMTK_MT8186"],
         "mt8188": mediatek_cflags + ["-DMTK_MT8188G"],
+        "mt8189": mediatek_cflags + ["-DMTK_MT8189"],
         "mt8196": mediatek_cflags + ["-DMTK_MT8196"],
         default: [],
     }),
