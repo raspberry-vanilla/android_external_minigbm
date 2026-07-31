@@ -9,12 +9,12 @@ third_party {
   last_upgrade_date {
     year: 2026
     month: 7
-    day: 23
+    day: 30
   }
   homepage: "https://www.chromium.org/"
   identifier {
     type: "Git"
     value: "https://chromium.googlesource.com/chromiumos/platform/minigbm/"
-    version: "6e6b465e59174db29c62415a394ded698a6ac9dd"
+    version: "45d3f37fe110a53c180a1f30b0d62ba930c9671c"
   }
 }

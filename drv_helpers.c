@@ -89,6 +89,13 @@ static const struct planar_layout biplanar_yuv_p010_layout = {
 	.bytes_per_pixel = { 2, 4 }
 };
 
+static const struct planar_layout biplanar_yuv_p210_layout = {
+	.num_planes = 2,
+	.horizontal_subsampling = { 1, 2 },
+	.vertical_subsampling = { 1, 1 },
+	.bytes_per_pixel = { 2, 4 }
+};
+
 // clang-format on
 
 static const struct planar_layout *layout_from_format(uint32_t format)
@@ -114,6 +121,8 @@ static const struct planar_layout *layout_from_format(uint32_t format)
 
 	case DRM_FORMAT_P010:
 		return &biplanar_yuv_p010_layout;
+	case DRM_FORMAT_P210:
+		return &biplanar_yuv_p210_layout;
 
 	case DRM_FORMAT_ABGR1555:
 	case DRM_FORMAT_ABGR4444:
@@ -371,6 +380,9 @@ int drv_dumb_bo_create_ex(struct bo *bo, uint32_t width, uint32_t height, uint32
 	case DRM_FORMAT_P010:
 		/* Adjust the height to include room for chroma planes */
 		aligned_height = 3 * DIV_ROUND_UP(height, 2);
+		break;
+	case DRM_FORMAT_P210:
+		aligned_height = 2 * height;
 		break;
 	default:
 		break;
@@ -645,11 +657,21 @@ const char *drv_get_os_option(const char *name)
 	const char *ret = getenv(name);
 #ifdef __ANDROID__
 	if (!ret) {
-		static char prop[PROPERTY_VALUE_MAX];
+		static __thread char prop[PROPERTY_VALUE_MAX];
 		return property_get(name, prop, NULL) > 0 ? prop : NULL;
 	}
 #endif
 	return ret;
+}
+
+bool drv_get_os_option_bool(const char *name, bool default_val)
+{
+	const char *opt = drv_get_os_option(name);
+	if (!opt)
+		return default_val;
+
+	return (strcmp(opt, "1") == 0 || strcmp(opt, "true") == 0 || strcmp(opt, "TRUE") == 0 ||
+		strcmp(opt, "yes") == 0 || strcmp(opt, "on") == 0);
 }
 
 static void lru_remove_entry(struct lru_entry *entry)
